@@ -18,6 +18,7 @@ import numpy as np
 from models.dino_vit import ViT
 from stage_01.train_dino import dino_loss as compute_dino_loss
 from datasets.dali_loader import JitDaliLoader
+import timm
 @torch.no_grad()
 def update_ema(ema_model, model, decay=0.9999):
     """
@@ -99,8 +100,17 @@ def main():
         weights = {key.replace('patch_embed.proj', 'patch_emb.conv').replace('mlp.', 'ffn.'): value for key, value in weights.items()}
         dino_model.load_state_dict(weights, strict=True)
         dino_model = dino_model.eval().requires_grad_(False).to(accelerator.device)
-       
-    
+    if cfg.dino_type == 'official_dinov2':
+        with accelerator.main_process_first():
+            dino_model = torch.hub.load('facebookresearch/dinov2', f'dinov2_vitb14')
+        del dino_model.head
+        patch_resolution = 16 * (cfg.image_size // 256)
+        dino_model.pos_embed.data = timm.layers.pos_embed.resample_abs_pos_embed(
+                dino_model.pos_embed.data, [patch_resolution, patch_resolution],
+            )
+        dino_model.head = torch.nn.Identity()
+        dino_model = dino_model.to(accelerator.device)
+        dino_model.eval()
     # TODO: This is only for JiT-B/16 and DION-S/16
     repa_projector = nn.Sequential( nn.Linear(jit_model.hidden_size, 2048), nn.SiLU(), nn.Linear(2048, 2048), nn.SiLU(), nn.Linear(2048, dino_model.dim),)
     # accelerator.register_for_checkpointing(ema) # By default, Accelerator doesn't save EMA, so register it. 
@@ -167,8 +177,13 @@ def main():
 
             with accelerator.autocast():
                 with torch.no_grad():
-                    teacher_tokens = dino_model.forward_feature( (clean_x - mean) / std) # TODO: Can we directly use 2*clean -1 ==> the same as JiT.
-                    target = dino_model.norm(teacher_tokens[:, 1:]) #[B, 256, dim]
+                    if cfg.dino_type == 'official_dinov2':
+                        repa_x1 = (clean_x - mean) / std
+                        repa_x1 = F.interpolate(repa_x1, 224*(cfg.image_size//256), mode='bicubic')
+                        target = dino_model.forward_features(repa_x1)['x_norm_patchtokens'] #(B, 256, 768)
+                    if cfg.dino_type == 'vit_s_16':
+                        teacher_tokens = dino_model.forward_feature( (clean_x - mean) / std) # TODO: Can we directly use 2*clean -1 ==> the same as JiT.
+                        target = dino_model.norm(teacher_tokens[:, 1:]) #[B, 256, dim]
 
             x1 = 2.0 * clean_x - 1.0  
             # dropout labels, here we use constant dropout ratio as 0.1

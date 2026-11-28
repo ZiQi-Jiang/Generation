@@ -64,7 +64,7 @@ def sample(model,  accelerator, sample_dir, sample_args,train_cfg):
     if train_cfg.drop_class == 1.0:
         class_labels_global.fill(num_class)
     num_steps = sample_args.num_samples // (sample_args.batch_size * accelerator.num_processes) + 1
-    for i in range(num_steps + 1):
+    for i in range(num_steps):
         accelerator.print(f'Generatino Step: {i}/{num_steps}')
         start_idx = accelerator.num_processes * sample_args.batch_size * i + sample_args.batch_size * accelerator.process_index
         end_idx = start_idx + sample_args.batch_size
