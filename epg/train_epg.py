@@ -97,9 +97,11 @@ def main(cfg):
     model = models_dict[cfg.epg_type](img_size=cfg.image_size, qkv_bias=False, qk_norm=False, drop_path_rate=0.0)
     if accelerator.num_processes > 1:
         model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
-    weights = torch.load(cfg.rcm_checkpoint, map_location='cpu', weights_only=True)
+    
+    weights = torch.load(cfg.rcm_checkpoint, map_location='cpu', weights_only=False)
+    weights = weights['stu'] if 'stu' in weights else weights
     weights = { k.replace('patch_embed.proj.', 'patch_emb.conv.').replace('.mlp.', '.ffn.'): v for k, v in weights.items()
-                if not k.startswith('projection_head.')}
+                if not k.startswith(('projection_head.', 'head.'))}
     model.rcm_encoder.load_state_dict(weights, strict=True)  
     ema = copy.deepcopy(model).to(accelerator.device).requires_grad_(False)
     # accelerator.register_for_checkpointing(ema) # By default, Accelerator doesn't save EMA, so register it. 
