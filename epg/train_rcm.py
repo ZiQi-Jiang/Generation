@@ -113,7 +113,7 @@ def main():
     else:
         from datasets.rcm_dali_loader import RCMDaliLoader
         dataloader = RCMDaliLoader(dataset, cfg, accelerator)
-    model = models_dict[cfg.rcm_type](img_size=cfg.image_size, qkv_bias=False, qk_norm=False, drop_path_rate=0.0)
+    model = models_dict['RCM-B/16'](img_size=cfg.image_size, qkv_bias=False, qk_norm=False, drop_path_rate=0.0)
     if accelerator.num_processes > 1:
         model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
     ema = copy.deepcopy(model).to(accelerator.device).requires_grad_(False)

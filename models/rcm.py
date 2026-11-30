@@ -153,6 +153,9 @@ class RCM(nn.Module):
 
     def no_weight_decay(self):
         return {'pos_embed', 'cls_token'}
+
+
+
     
     def forward(self, x, t):
         x = self.patch_emb(x) #[B,C,H,W] -> [B,N,D]
