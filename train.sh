@@ -42,9 +42,9 @@ accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
 accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
   stage_02/explore_dino_as_input.py \
   --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.8_1.0/"$timestamp" \
-  --dino_t_min 0.8 \
-  --dino_t_max 1.0 \
+  --timestamp explore_dino_as_input/0.0_0.1/"$timestamp" \
+  --dino_t_min 0.0 \
+  --dino_t_max 0.1 \
   --image_size 224 \
   --dino_type 'official_dinov2' \
   --epochs 80 \
@@ -56,9 +56,9 @@ accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
   accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
   stage_02/explore_dino_as_input.py \
   --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.4_1.0/"$timestamp" \
-  --dino_t_min 0.4 \
-  --dino_t_max 1.0 \
+  --timestamp explore_dino_as_input/0.45_0.55/"$timestamp" \
+  --dino_t_min 0.45 \
+  --dino_t_max 0.55 \
   --image_size 224 \
   --dino_type 'official_dinov2' \
   --epochs 80 \
