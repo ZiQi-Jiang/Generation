@@ -11,67 +11,132 @@ conda activate sslfm
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 
 timestamp=$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
-epochs=200
+epochs=80
 
-accelerate launch \
-  --multi_gpu \
-  --num_processes 8 \
-  --mixed_precision bf16 \
-  epg/train_epg.py \
-  --epochs 240 \
-  --rcm_checkpoint ./data/official_ckpts/rcm_b_16.pth \
-  --dit_type 'EPG-B/16' \
-  --data_backend dali \
-  --blr 2.5e-5
-
-
-accelerate launch \
-  --multi_gpu \
-  --num_processes 8 \
-  --mixed_precision bf16 \
-  epg/train_epg.py \
+accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+  stage_02/explore_dino_as_input.py \
+  --dit_type 'JiT-XL/14_no_incontext' \
+  --timestamp explore_dino_as_input/1.0_1.0/"$timestamp" \
+  --dino_t_min 1.0 \
+  --dino_t_max 1.0 \
+  --image_size 224 \
+  --dino_type 'official_dinov2' \
   --epochs 80 \
-  --rcm_checkpoint ./data/official_ckpts/rcm_b_16.pth \
-  --dit_type 'EPG-XL/16' \
   --data_backend dali \
-  --blr 2.5e-5
+  --drop_class 1.0 \
+  --data_path ./data/imagenet/images/train \
 
-#our rcm
-accelerate launch \
-  --multi_gpu \
-  --num_processes 8 \
-  --mixed_precision bf16 \
-  epg/train_epg.py \
-  --epochs 240 \
-  --rcm_checkpoint ./exp/epg/rcm/20261129_070657/epoch_500.pth \
-  --dit_type 'EPG-B/16' \
-  --data_backend dali \
-  --blr 2.5e-5
-
-
-accelerate launch \
-  --multi_gpu \
-  --num_processes 8 \
-  --mixed_precision bf16 \
-  epg/train_epg.py \
+accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+  stage_02/explore_dino_as_input.py \
+  --dit_type 'JiT-XL/14_no_incontext' \
+  --timestamp explore_dino_as_input/0.9_1.0/"$timestamp" \
+  --dino_t_min 0.9 \
+  --dino_t_max 1.0 \
+  --image_size 224 \
+  --dino_type 'official_dinov2' \
   --epochs 80 \
-  --rcm_checkpoint ./exp/epg/rcm/20261129_070657/epoch_500.pth \
-  --dit_type 'EPG-XL/16' \
   --data_backend dali \
-  --blr 2.5e-5
+  --drop_class 1.0 \
+  --data_path ./data/imagenet/images/train \
+
+accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+  stage_02/explore_dino_as_input.py \
+  --dit_type 'JiT-XL/14_no_incontext' \
+  --timestamp explore_dino_as_input/0.8_1.0/"$timestamp" \
+  --dino_t_min 0.8 \
+  --dino_t_max 1.0 \
+  --image_size 224 \
+  --dino_type 'official_dinov2' \
+  --epochs 80 \
+  --data_backend dali \
+  --drop_class 1.0 \
+  --data_path ./data/imagenet/images/train \
+
+
+accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+  stage_02/explore_dino_as_input.py \
+  --dit_type 'JiT-XL/14_no_incontext' \
+  --timestamp explore_dino_as_input/0.0_1.0/"$timestamp" \
+  --dino_t_min 0.0 \
+  --dino_t_max 1.0 \
+  --image_size 224 \
+  --dino_type 'official_dinov2' \
+  --epochs 80 \
+  --data_backend dali \
+  --drop_class 1.0 \
+  --data_path ./data/imagenet/images/train \
+
+# accelerate launch \
+#   --multi_gpu \
+#   --num_processes 8 \
+#   --mixed_precision bf16 \
+#   epg/train_epg.py \
+#   --epochs 240 \
+#   --rcm_checkpoint ./data/official_ckpts/rcm_b_16.pth \
+#   --dit_type 'EPG-B/16' \
+#   --data_backend dali \
+#   --blr 2.5e-5
+
+
+# accelerate launch \
+#   --multi_gpu \
+#   --num_processes 8 \
+#   --mixed_precision bf16 \
+#   epg/train_epg.py \
+#   --epochs 80 \
+#   --rcm_checkpoint ./data/official_ckpts/rcm_b_16.pth \
+#   --dit_type 'EPG-XL/16' \
+#   --data_backend dali \
+#   --blr 2.5e-5
+
+# #our rcm
+# accelerate launch \
+#   --multi_gpu \
+#   --num_processes 8 \
+#   --mixed_precision bf16 \
+#   epg/train_epg.py \
+#   --epochs 240 \
+#   --rcm_checkpoint ./exp/epg/rcm/20261129_070657/epoch_500.pth \
+#   --dit_type 'EPG-B/16' \
+#   --data_backend dali \
+#   --blr 2.5e-5
+
+
+# accelerate launch \
+#   --multi_gpu \
+#   --num_processes 8 \
+#   --mixed_precision bf16 \
+#   epg/train_epg.py \
+#   --epochs 80 \
+#   --rcm_checkpoint ./exp/epg/rcm/20261129_070657/epoch_500.pth \
+#   --dit_type 'EPG-XL/16' \
+#   --data_backend dali \
+#   --blr 2.5e-5
 
 # Part1: explore the influence of time interval of REPA in JiT
 # accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
 #   stage_02/explore_jit_repa_time_interval.py \
 #   --dit_type 'JiT-B/16' \
-#   --timestamp jit_repa_time_interval/0.0_1.0/"$timestamp" \
-#   --repa_t_min 0.0 \
+#   --timestamp jit_repa_time_interval/0.3_1.0/"$timestamp" \
+#   --repa_t_min 0.3 \
 #   --repa_t_max 1.0 \
 #   --dino_type 'official_dinov2' \
-#   --epochs "$epochs" \
+#   --epochs 200 \
 #   --data_backend dali \
 #   --drop_class 0.1 \
 #   --data_path ./data/imagenet/images/train \
+
+
+# accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_01/train_jit.py \
+#   --dit_type 'JiT-XL/16' \
+#   --timestamp jit/"$timestamp" \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 0.1 \
+#   --data_path ./data/imagenet/images/train \
+
+  
 
 # accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
 #   stage_02/explore_jit_repa_time_interval.py \
