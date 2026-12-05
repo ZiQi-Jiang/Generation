@@ -94,6 +94,7 @@ def sample(model,  accelerator, sample_dir, sample_args,train_cfg):
         mean = samples.new_tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
         std = samples.new_tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
         samples = samples * std + mean
+        samples = samples.detach().cpu()
 
         # store image
         for b_id in range(samples.size(0)):
