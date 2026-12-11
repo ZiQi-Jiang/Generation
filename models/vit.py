@@ -154,8 +154,13 @@ def ViT_B_16(**kwargs):
     return ViT(depth=12, dim=768, num_heads=12, patch_size=16, **kwargs)
 
 def ViT_L_16(**kwargs):
-    return ViT(depth=16,  dim=1024, num_heads=16, patch_size=16, **kwargs)
+    return ViT(depth=24,  dim=1024, num_heads=16, patch_size=16, **kwargs)
 
+def ViT_XL_16(**kwargs):
+    return ViT(depth=28,  dim=1152, num_heads=16, patch_size=16, **kwargs)
+
+def ViT_H_16(**kwargs):
+    return ViT(depth=32,  dim=1280, num_heads=16, patch_size=16, **kwargs)
 
 
 

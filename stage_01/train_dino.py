@@ -9,7 +9,7 @@ import torch.utils.data as tud
 from time import time
 from accelerate import Accelerator, DataLoaderConfiguration
 from accelerate.utils import set_seed, broadcast_object_list
-from models.dino_vit import ViT
+from models.dinov1 import ViT
 import numpy as np
 from datasets.utils import DINOCropAugmentation
 

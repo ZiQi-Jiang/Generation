@@ -16,7 +16,7 @@ from models.jit_clean import JiT_models
 from models.dino_jit import DinoJiT_models
 from PIL import Image
 import numpy as np
-from models.dino_vit import ViT
+from models.dinov1 import ViT
 from stage_01.train_dino import dino_loss as compute_dino_loss
 
 @torch.no_grad()

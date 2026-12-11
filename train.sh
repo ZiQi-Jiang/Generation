@@ -12,72 +12,89 @@ export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 
 timestamp=$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
 epochs=80
-
-accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
-  stage_02/explore_dino_as_input.py \
-  --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/1.0_1.0/"$timestamp" \
-  --dino_t_min 1.0 \
-  --dino_t_max 1.0 \
-  --image_size 224 \
-  --dino_type 'official_dinov2' \
-  --epochs 80 \
-  --data_backend dali \
+input_space=pixel
+t=1.0
+accelerate launch --mixed_precision=bf16 --multi_gpu --num_processes 8 \
+  --module single_image_overfit.train_x0_decoder \
+  --model_type CleanJiT \
+  --input_space "$input_space" \
+  --t $t \
+  --timestamp single_image_overfit/"$input_space_$t_$timestamp" \
+  --data_backend pil \
   --drop_class 1.0 \
   --data_path ./data/imagenet/images/train \
+  --image_size 256 \
+  --num_heads 12 \
+  --patch_size 16 \
+  --depth 28 \
+  --hidden_size 1152 \
+  --epochs "$epochs"
 
-accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
-  stage_02/explore_dino_as_input.py \
-  --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.9_1.0/"$timestamp" \
-  --dino_t_min 0.9 \
-  --dino_t_max 1.0 \
-  --image_size 224 \
-  --dino_type 'official_dinov2' \
-  --epochs 80 \
-  --data_backend dali \
-  --drop_class 1.0 \
-  --data_path ./data/imagenet/images/train \
+# accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_02/explore_dino_as_input.py \
+#   --dit_type 'JiT-XL/14_no_incontext' \
+#   --timestamp explore_dino_as_input/1.0_1.0/"$timestamp" \
+#   --dino_t_min 1.0 \
+#   --dino_t_max 1.0 \
+#   --image_size 224 \
+#   --dino_type 'official_dinov2' \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 1.0 \
+#   --data_path ./data/imagenet/images/train \
 
-accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
-  stage_02/explore_dino_as_input.py \
-  --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.0_0.1/"$timestamp" \
-  --dino_t_min 0.0 \
-  --dino_t_max 0.1 \
-  --image_size 224 \
-  --dino_type 'official_dinov2' \
-  --epochs 80 \
-  --data_backend dali \
-  --drop_class 1.0 \
-  --data_path ./data/imagenet/images/train \
+# accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_02/explore_dino_as_input.py \
+#   --dit_type 'JiT-XL/14_no_incontext' \
+#   --timestamp explore_dino_as_input/0.9_1.0/"$timestamp" \
+#   --dino_t_min 0.9 \
+#   --dino_t_max 1.0 \
+#   --image_size 224 \
+#   --dino_type 'official_dinov2' \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 1.0 \
+#   --data_path ./data/imagenet/images/train \
+
+# accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_02/explore_dino_as_input.py \
+#   --dit_type 'JiT-XL/14_no_incontext' \
+#   --timestamp explore_dino_as_input/0.0_0.1/"$timestamp" \
+#   --dino_t_min 0.0 \
+#   --dino_t_max 0.1 \
+#   --image_size 224 \
+#   --dino_type 'official_dinov2' \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 1.0 \
+#   --data_path ./data/imagenet/images/train \
 
 
-  accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
-  stage_02/explore_dino_as_input.py \
-  --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.45_0.55/"$timestamp" \
-  --dino_t_min 0.45 \
-  --dino_t_max 0.55 \
-  --image_size 224 \
-  --dino_type 'official_dinov2' \
-  --epochs 80 \
-  --data_backend dali \
-  --drop_class 1.0 \
-  --data_path ./data/imagenet/images/train \
+#   accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_02/explore_dino_as_input.py \
+#   --dit_type 'JiT-XL/14_no_incontext' \
+#   --timestamp explore_dino_as_input/0.45_0.55/"$timestamp" \
+#   --dino_t_min 0.45 \
+#   --dino_t_max 0.55 \
+#   --image_size 224 \
+#   --dino_type 'official_dinov2' \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 1.0 \
+#   --data_path ./data/imagenet/images/train \
 
-accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
-  stage_02/explore_dino_as_input.py \
-  --dit_type 'JiT-XL/14_no_incontext' \
-  --timestamp explore_dino_as_input/0.0_1.0/"$timestamp" \
-  --dino_t_min 0.0 \
-  --dino_t_max 1.0 \
-  --image_size 224 \
-  --dino_type 'official_dinov2' \
-  --epochs 80 \
-  --data_backend dali \
-  --drop_class 1.0 \
-  --data_path ./data/imagenet/images/train \
+# accelerate launch  --mixed_precision=bf16 --multi_gpu --num_processes 8\
+#   stage_02/explore_dino_as_input.py \
+#   --dit_type 'JiT-XL/14_no_incontext' \
+#   --timestamp explore_dino_as_input/0.0_1.0/"$timestamp" \
+#   --dino_t_min 0.0 \
+#   --dino_t_max 1.0 \
+#   --image_size 224 \
+#   --dino_type 'official_dinov2' \
+#   --epochs 80 \
+#   --data_backend dali \
+#   --drop_class 1.0 \
+#   --data_path ./data/imagenet/images/train \
 
 # accelerate launch \
 #   --multi_gpu \

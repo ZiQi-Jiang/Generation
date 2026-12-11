@@ -15,7 +15,7 @@ from accelerate.utils import set_seed, broadcast_object_list
 from models.jit_clean import SelfFlow_models
 from PIL import Image
 import numpy as np
-from models.dino_vit import ViT
+from models.dinov1 import ViT
 from stage_01.train_dino import dino_loss as compute_dino_loss
 from einops import repeat
 

@@ -5,7 +5,7 @@ import math
 from einops import rearrange, repeat
 from .utils import *
 from .jit_clean import JiT
-from .dino_vit import DINOHead
+from .dinov1 import DINOHead
 from .utils import VisionRotaryEmbeddingFast
 
 

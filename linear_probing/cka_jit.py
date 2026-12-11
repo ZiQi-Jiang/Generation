@@ -15,7 +15,7 @@ from tqdm.auto import tqdm
 from einops import rearrange
 from config import DefaultConfig
 from config import DefaultConfig, SimpleLogger
-from models.dino_vit import ViT
+from models.dinov1 import ViT
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
