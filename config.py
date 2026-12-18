@@ -153,9 +153,9 @@ class DefaultConfig:
         parser.add_argument('--P_std', type=float, help='Standard deviation for logit-normal timestep sampling')
         parser.add_argument('--ema_decay', type=float)
         parser.add_argument('--blr', type=float, help='Base learning rate')
+        parser.add_argument('--min_lr', type=float, help='Min learning rate')
         parser.add_argument('--adaln_post_modulation', action='store_true' )
 
-        parser.add_argument('--discription', type=str, help='Description of the experiment')
         parser.add_argument('--dino_type', type=str)
         parser.add_argument('--warmup_epochs', type=int)
         parser.add_argument('--local_views', type=int)
