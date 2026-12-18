@@ -14,8 +14,7 @@ from coflow.jit_clean import JiT_models
 from PIL import Image
 import torch.nn.functional as F
 import numpy as np
-import timm
-
+from models.dinov2 import DINOV2_MODELS 
 @torch.no_grad()
 def update_ema(ema_model, model, decay=0.9999):
     """
@@ -100,12 +99,12 @@ def main(cfg):
         param.requires_grad_(False)
 
     if cfg.coflow_anchor != 'none':
-        with accelerator.main_process_first():
-            dino_model = torch.hub.load('facebookresearch/dinov2', 'dinov2_vitb14_reg',pretrained=False)
-            weights = torch.load('./data/official_ckpts/dinov2_vitb14_reg4_pretrain.pth',map_location='cpu', weights_only=True)
-            dino_model.load_state_dict(weights)
-        dino_model.norm = torch.nn.LayerNorm(768, eps=1e-6, elementwise_affine=False)
-        dino_model.to(accelerator.device).eval().requires_grad_(False)
+        dino_encoder = DINOV2_MODELS['DINOv2-B/14-REG4'](img_size=518, in_channels=3, num_classes=1000)
+        del dino_encoder.head
+        weights = torch.load('./data/official_ckpts/dinov2_vitb14_reg4_pretrain.pth', map_location='cpu', weights_only=True)
+        weights = {k.replace('patch_embed.proj', 'patch_emb.conv').replace('.mlp', '.ffn'):v for k, v in weights.items() if k !='mask_token'}
+        dino_encoder.load_state_dict(weights, strict=True)
+        dino_encoder.to(accelerator.device).eval().requires_grad_(False)
     # accelerator.register_for_checkpointing(ema) # By default, Accelerator doesn't save EMA, so register it. 
     mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
     std  = torch.tensor([0.229, 0.224, 0.225], device=accelerator.device).reshape(1,3,1,1)
@@ -168,7 +167,8 @@ def main(cfg):
                 with torch.no_grad():
                     dino_x1 = F.interpolate(x1, 224*(cfg.image_size//256), mode='bicubic')
                     dino_x1 = (dino_x1 - mean) / std
-                    z = dino_model.forward_features(dino_x1)['x_norm_patchtokens'] #(B, 256, 768)
+                    z = dino_encoder.forward_feature(dino_x1)[:, 5:]
+                    z = F.layer_norm(z, (z.shape[-1],), eps=1e-6)
                     z = rearrange(z, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', h=16, w=16, p1=16, p2=16)
             # dropout labels, here we use constant dropout ratio as 0.1
             drop_ids = torch.rand(y.shape[0], device=y.device) < cfg.drop_class
