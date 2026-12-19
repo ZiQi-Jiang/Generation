@@ -94,7 +94,7 @@ def main(cfg):
             lr_now = lr * (step + 1) / (warmup_steps )
         else:
             lr_now = cosine_value(lr, cfg.min_lr, step-warmup_steps, total_steps-warmup_steps)
-        return lr_now
+        return float(lr_now)
     accelerator.print(f"Num proccess: {accelerator.num_processes}; Mixed precision: {accelerator.mixed_precision}")
     accelerator.print(f"Dataset size: {len(dataset)} images")
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -127,10 +127,10 @@ def main(cfg):
                     dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
                     z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
                     # z = dino_encoder.norm(z)#[B,N,D]
-                    z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE
-                    z = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean)
+                    z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                    z = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2
 
-                x_hat = model(z).float() * std + mean
+                x_hat = model(z).float() * std + mean # 
                 lpips_loss = lpips(2*x1-1, 2*x_hat-1).mean()
                 l1_loss = F.l1_loss(x_hat.float(),x1.float())
                 rec_loss = l1_loss + lpips_loss
