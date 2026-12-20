@@ -1,0 +1,248 @@
+import torch
+import torch.nn.functional as F
+import sys
+import os
+import torch.utils.data as tud
+from config import DefaultConfig, SimpleLogger
+from torchvision.datasets import ImageFolder
+import torch.utils.data as tud
+from time import time
+from accelerate import Accelerator, DataLoaderConfiguration
+from accelerate.utils import set_seed, broadcast_object_list
+from copy import deepcopy
+from models.dinov2 import DINOV2_MODELS 
+from rae.disc.lpips import LPIPS
+from rae.disc.stylegan_t import DinoDiscriminator
+from rae.disc.diffaug import DiffAug
+from rae.fm_decoder import Decoder_XL_16
+import numpy as np
+from einops import rearrange
+from torchvision.transforms import Compose, Lambda, RandomHorizontalFlip, ToTensor, PILToTensor, Normalize, Resize, InterpolationMode, RandomCrop
+
+@torch.no_grad()
+def update_ema(ema_model, model, decay=0.9999):
+    """
+    Step the EMA model towards the current model.
+    """
+    if hasattr(model, "_orig_mod"):
+        model = model._orig_mod
+        
+    for ema_param, param in zip(ema_model.parameters(), model.parameters()):
+        ema_param.data.mul_(decay).add_(param.data, alpha=1 - decay)
+
+def main(cfg):
+    # set up config
+    dataloader_config = DataLoaderConfiguration(non_blocking=True)
+    accelerator = Accelerator(mixed_precision="bf16", dataloader_config=dataloader_config)
+    timestamp_list = [cfg.timestamp]
+    broadcast_object_list(timestamp_list, from_process=0)
+    cfg.timestamp = timestamp_list[0]
+    cfg.results_dir = f'./exp/{cfg.timestamp}/'
+    cfg.local_batch_size = cfg.global_batch_size // accelerator.num_processes
+    set_seed(cfg.seed, device_specific=True)
+    torch.backends.cudnn.benchmark = True
+    torch.backends.cudnn.deterministic = False
+    torch.backends.cudnn.allow_tf32 = True
+    torch.backends.cuda.matmul.allow_tf32 = True
+    # set up logger
+    if accelerator.is_main_process:
+        os.makedirs(cfg.results_dir, exist_ok=True)
+        cfg.save()
+        logger = SimpleLogger(os.path.join(cfg.results_dir, "log.txt"))
+        sys.stdout, sys.stderr = logger, logger
+    accelerator.print(cfg)
+
+    # prepare data
+    dataset = ImageFolder(cfg.data_path)
+    assert cfg.data_backend == 'pil'
+    dataset.transform = Compose([
+            Resize(384, interpolation=InterpolationMode.BICUBIC),
+            RandomCrop(cfg.image_size),
+            PILToTensor(), 
+            # transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+        ])
+    
+    dataloader = tud.DataLoader(dataset, batch_size=cfg.local_batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
+    
+    dino_encoder = DINOV2_MODELS['DINOv2-B/14-REG4'](img_size=518, in_channels=3, num_classes=1000)
+    lpips = LPIPS().to(accelerator.device).eval().requires_grad_(False)
+    disc = DinoDiscriminator().to(accelerator.device) # DINO-S/8
+    del dino_encoder.head
+    weights = torch.load('./data/official_ckpts/dinov2_vitb14_reg4_pretrain.pth', map_location='cpu', weights_only=True)
+    weights = {k.replace('patch_embed.proj', 'patch_emb.conv').replace('.mlp', '.ffn'):v for k, v in weights.items() if k !='mask_token'}
+    dino_encoder.load_state_dict(weights, strict=True)
+    dino_encoder.to(accelerator.device).eval().requires_grad_(False)
+    disc_aug = DiffAug(prob=1.0, cutout=0.0)
+    # RAE Decoder
+    model = Decoder_XL_16(img_size=cfg.image_size)
+    ema = deepcopy(model).to(accelerator.device).eval().requires_grad_(False)
+    raw_model = accelerator.unwrap_model(model)
+    raw_disc = accelerator.unwrap_model(disc)
+    # lr = cfg.dino_blr * cfg.global_batch_size / 256
+    lr = cfg.blr
+    accelerator.print(f'Actual learning rate:{lr}')
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0)
+    disc_optimizer = torch.optim.AdamW(disc.heads.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0)
+    accelerator.print(optimizer)
+    # model = torch.compile(model)
+    model, optimizer, disc, disc_optimizer = accelerator.prepare(model,  optimizer, disc, disc_optimizer)
+    dataloader = accelerator.prepare(dataloader)
+    cosine_value = lambda start,end, step, total_steps: end + 0.5 * (start-end) * (1 + np.cos(np.pi*step/total_steps))
+    total_steps, warmup_steps = cfg.epochs * len(dataloader), cfg.warmup_epochs * len(dataloader)
+    def get_lr(step):
+        if step < warmup_steps:
+            lr_now = lr * (step + 1) / (warmup_steps )
+        else:
+            lr_now = cosine_value(lr, cfg.min_lr, step-warmup_steps, total_steps-warmup_steps)
+        return float(lr_now)
+    accelerator.print(f"Num proccess: {accelerator.num_processes}; Mixed precision: {accelerator.mixed_precision}")
+    accelerator.print(f"Dataset size: {len(dataset)} images")
+    num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    accelerator.print(f"Model {cfg.dino_type} has trainable {num_params/1e6:.6f} M parameters.")
+    accelerator.print(f"Parameter dtypes -> model: {next(model.parameters()).dtype}")
+
+    update_ema(ema, accelerator.unwrap_model(model), decay=0)  # Initialize EMA with the same weights as the model
+    model.train() # important, train(). => class dropout.
+    ema.eval()
+    mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
+    std  = torch.tensor([0.229, 0.224, 0.225], device=accelerator.device).reshape(1,3,1,1)
+    start_epoch, train_steps, log_steps, running_stats, train_start_time = 1, 0, 0, {}, time()
+    gan_loss = weight = d_loss = d_grad_norm = mean.new_zeros(())
+    for epoch in range(start_epoch, cfg.epochs+1):
+        accelerator.print(f"[Exp Id: {cfg.timestamp}] | Start Epoch {epoch}/{cfg.epochs}...")
+        for x, _ in dataloader:
+            # train_disc = train_steps >= 6 * len(dataloader)
+            # use_gan = train_steps >= 8 * len(dataloader)
+            use_gan = train_disc = False
+            # lr scheduler
+            for group in optimizer.param_groups:
+                group['lr'] = get_lr(train_steps)
+            if train_disc:
+                disc_steps = train_steps - 6 * len(dataloader)
+                for group in disc_optimizer.param_groups:
+                    group['lr'] = get_lr(disc_steps)
+                
+            x1 = x.to(accelerator.device, non_blocking=True).to(torch.float32).div_(255) #[0, ]
+            with accelerator.autocast():
+                with torch.no_grad():
+                    dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
+                    z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
+                    # z = dino_encoder.norm(z)#[B,N,D]
+                    z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                    x0 = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2\
+                x1 = (x1 - mean) / std #[0,1] -> [-1, 1]
+                t = cfg.t_min + (cfg.t_max - cfg.t_min) * torch.rand((x1.shape[0],)).to(accelerator.device) # [B_local, ], [t_min, t_max]
+
+                x1_token = rearrange(x1, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=16, p2=16)
+                xt = t[:,None,None] * x1_token + (1-t[:,None,None]) * x0 #[B, N D]
+
+                # x_hat = model(z).float() * std + mean # 
+                x_hat = model(xt, t).float()
+                # lpips_loss = lpips(2*x1-1, 2*x_hat-1).mean()
+                # l1_loss = (x_hat.float()-x1.float()).square().mean()
+                l1_loss = F.l1_loss(x_hat.float(), x1.float())
+                # rec_loss = l1_loss + lpips_loss
+                rec_loss = l1_loss
+                loss = rec_loss
+                if use_gan:
+                    fake_aug = disc_aug.aug( 2 * x_hat - 1)
+                    logits_fake = disc(fake_aug)
+                    gan_loss = -logits_fake.float().mean()
+                
+            if use_gan:
+                # adaptive weights
+                rec_grad = torch.autograd.grad(rec_loss, accelerator.unwrap_model(model).head.weight, retain_graph=True)[0]
+                gan_grad = torch.autograd.grad(gan_loss, accelerator.unwrap_model(model).head.weight, retain_graph=True)[0]
+                weight = torch.clamp(rec_grad.float().norm() / (gan_grad.float().norm() + 1e-6), min=0.0, max=1e4).detach()
+                loss = loss + 0.75 * weight * gan_loss
+            optimizer.zero_grad()
+            accelerator.backward(loss)
+            grad_norm = accelerator.clip_grad_norm_(model.parameters(), max_norm=float('inf')) # no clip, only get the grad norm
+            optimizer.step()
+            update_ema(ema, accelerator.unwrap_model(model), decay=cfg.ema_decay)     
+                
+            # update discriminator
+            if train_disc: 
+                model.eval()
+                disc.train()
+                accelerator.unwrap_model(disc).backbone.eval()
+                accelerator.unwrap_model(disc).heads.requires_grad_(True)
+                with accelerator.autocast():
+                    with torch.no_grad():
+                        x_fake = model(z_clean).float() * std + mean # to RGB [0, 1]
+                        x_fake = (x_fake.clamp(0, 1) * 255).round() / 255 # same precision as real image
+                    fake_input, real_input = disc_aug.aug(2*x_fake-1), disc_aug.aug(2*x1-1)
+                    logits_fake, logits_real = disc(fake_input), disc(real_input)
+                    # hingle loss
+                    real, fake = F.relu(1 - logits_real.float()).mean(), F.relu(1 + logits_fake.float()).mean()
+                    d_loss = 0.5 * ( fake + real)
+                disc_optimizer.zero_grad()
+                accelerator.backward(d_loss)
+                d_grad_norm = accelerator.clip_grad_norm_(disc.parameters(), max_norm=float('inf')) # only get the value
+                disc_optimizer.step()
+                disc.eval()
+                model.train()
+            train_steps +=1
+            log_steps +=1
+            with torch.no_grad():
+                mse = F.mse_loss((x_hat * std + mean).clamp(0, 1), x1 * std + mean)
+                psnr = -10 * torch.log10(mse.clamp_min(1e-10))
+                stats = { 'loss': loss,'l1': l1_loss, 'gan': gan_loss,'d_loss': d_loss,
+                          'weight': weight,'grad_norm': grad_norm,'d_grad_norm': d_grad_norm, 'psnr': psnr,}
+                for k, v in stats.items():
+                    running_stats[k] = running_stats.get(k, 0) + v.detach().float()          
+            
+                if train_steps % cfg.log_step_freq == 0 or train_steps % len(dataloader) == 0:
+                    values = torch.stack(list(running_stats.values()))
+                    values = accelerator.reduce(values, reduction='mean')
+                    values = (values / log_steps).tolist()
+
+                    msg = ' | '.join( f'{k}={v:.5f}' for k, v in zip(running_stats, values))
+
+                    lr_now = optimizer.param_groups[0]['lr']
+                    d_lr_now = disc_optimizer.param_groups[0]['lr'] if train_disc else 0.
+
+                    elapsed = time() - train_start_time
+
+                    accelerator.print(f'Epoch={epoch} | Step={train_steps} | lr={lr_now:.3e} | d_lr={d_lr_now:.3e} | {msg} | sec/step={elapsed/log_steps:.3f}',flush=True)
+
+                    running_stats.clear()
+                    log_steps = 0
+                    train_start_time = time()
+    
+        if epoch % cfg.save_epoch_freq == 0 or epoch == cfg.epochs:
+            accelerator.wait_for_everyone()
+            
+            to_save = {
+                "decoder": raw_model.state_dict(),
+                "ema": ema.state_dict(),
+                "disc": raw_disc.heads.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "disc_optimizer": disc_optimizer.state_dict(),
+                "epoch": epoch,
+                "train_steps": train_steps,
+                "args": vars(cfg),
+            }
+
+            checkpoint_path = os.path.join(cfg.results_dir, f"epoch_{epoch:03d}.pth")
+            if accelerator.is_main_process:
+                torch.save(to_save, checkpoint_path)
+            # accelerator.save_state(checkpoint_path)
+            accelerator.print(f"✅ Saved checkpoint at: {checkpoint_path}")
+            
+if __name__ == '__main__':
+    import argparse
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--noise_aug_scale', type=float, default=0.8)
+    parser.add_argument('--t_min',type=float)
+    parser.add_argument('--t_max',type=float)
+    args, remaining_args = parser.parse_known_args()
+    cfg = DefaultConfig()
+    cfg.parse_args(remaining_args) 
+    cfg.noise_aug_scale = args.noise_aug_scale
+    cfg.t_min = args.t_min
+    cfg.t_max = args.t_max
+    main(cfg)
+
+#  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --model_type 'SiT-S/2' --flow_type 'standard';
