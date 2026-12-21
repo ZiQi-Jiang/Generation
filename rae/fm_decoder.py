@@ -120,8 +120,8 @@ class FinalLayer(nn.Module):
             nn.SiLU(),
             nn.Linear(dim, dim*2)
         )
-    
-    @torch.compile
+    # 
+    # @torch.compile
     def forward(self, x, c):
         """
         x: (B, N, D)

@@ -112,9 +112,11 @@ def main(cfg):
     for epoch in range(start_epoch, cfg.epochs+1):
         accelerator.print(f"[Exp Id: {cfg.timestamp}] | Start Epoch {epoch}/{cfg.epochs}...")
         for x, _ in dataloader:
-            # train_disc = train_steps >= 6 * len(dataloader)
-            # use_gan = train_steps >= 8 * len(dataloader)
-            use_gan = train_disc = False
+            if cfg.use_gan:
+                train_disc = train_steps >= 6 * len(dataloader)
+                use_gan = train_steps >= 8 * len(dataloader)
+            else:
+                use_gan = train_disc = False
             # lr scheduler
             for group in optimizer.param_groups:
                 group['lr'] = get_lr(train_steps)
@@ -131,7 +133,8 @@ def main(cfg):
                     # z = dino_encoder.norm(z)#[B,N,D]
                     z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
                     x0 = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2\
-                x1 = (x1 - mean) / std #[0,1] -> [-1, 1]
+                x1_rgb = x1
+                x1 = (x1 - mean) / std #ImageNet Normalized
                 t = cfg.t_min + (cfg.t_max - cfg.t_min) * torch.rand((x1.shape[0],)).to(accelerator.device) # [B_local, ], [t_min, t_max]
 
                 x1_token = rearrange(x1, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=16, p2=16)
@@ -139,20 +142,28 @@ def main(cfg):
 
                 # x_hat = model(z).float() * std + mean # 
                 x_hat = model(xt, t).float()
-                # lpips_loss = lpips(2*x1-1, 2*x_hat-1).mean()
-                l2_loss = (x_hat.float()-x1.float()).square().mean()
-                # rec_loss = l2_loss + lpips_loss
-                rec_loss = l2_loss
+                x_hat_rgb = x_hat * std + mean
+                if cfg.use_lpips:
+                    lpips_loss = lpips(2*x1_rgb-1, 2*x_hat_rgb-1).mean()
+                else:
+                    lpips_loss = x_hat.new_zeros(())
+
+                if cfg.loss_type == 'l2':
+
+                    fm_loss = (x_hat.float()-x1.float()).square().mean()
+                elif cfg.loss_type == 'l1':
+                    fm_loss = F.l1_loss(x_hat.float(), x1.float())
+                rec_loss = fm_loss + lpips_loss
                 loss = rec_loss
                 if use_gan:
-                    fake_aug = disc_aug.aug( 2 * x_hat - 1)
+                    fake_aug = disc_aug.aug( 2 * x_hat_rgb - 1)
                     logits_fake = disc(fake_aug)
                     gan_loss = -logits_fake.float().mean()
                 
             if use_gan:
                 # adaptive weights
-                rec_grad = torch.autograd.grad(rec_loss, accelerator.unwrap_model(model).head.weight, retain_graph=True)[0]
-                gan_grad = torch.autograd.grad(gan_loss, accelerator.unwrap_model(model).head.weight, retain_graph=True)[0]
+                rec_grad = torch.autograd.grad(rec_loss, accelerator.unwrap_model(model).final_layer.linear.weight, retain_graph=True)[0]
+                gan_grad = torch.autograd.grad(gan_loss, accelerator.unwrap_model(model).final_layer.linear.weight, retain_graph=True)[0]
                 weight = torch.clamp(rec_grad.float().norm() / (gan_grad.float().norm() + 1e-6), min=0.0, max=1e4).detach()
                 loss = loss + 0.75 * weight * gan_loss
             optimizer.zero_grad()
@@ -169,9 +180,9 @@ def main(cfg):
                 accelerator.unwrap_model(disc).heads.requires_grad_(True)
                 with accelerator.autocast():
                     with torch.no_grad():
-                        x_fake = model(z_clean).float() * std + mean # to RGB [0, 1]
+                        x_fake = model(z_clean, torch.zeros_like(t)).float() * std + mean # to RGB [0, 1]
                         x_fake = (x_fake.clamp(0, 1) * 255).round() / 255 # same precision as real image
-                    fake_input, real_input = disc_aug.aug(2*x_fake-1), disc_aug.aug(2*x1-1)
+                    fake_input, real_input = disc_aug.aug(2*x_fake-1), disc_aug.aug(2*x1_rgb-1)
                     logits_fake, logits_real = disc(fake_input), disc(real_input)
                     # hingle loss
                     real, fake = F.relu(1 - logits_real.float()).mean(), F.relu(1 + logits_fake.float()).mean()
@@ -187,7 +198,7 @@ def main(cfg):
             with torch.no_grad():
                 mse = F.mse_loss((x_hat * std + mean).clamp(0, 1), x1 * std + mean)
                 psnr = -10 * torch.log10(mse.clamp_min(1e-10))
-                stats = { 'loss': loss,'l2': l2_loss, 'gan': gan_loss,'d_loss': d_loss,
+                stats = { 'loss': loss, cfg.loss_type: fm_loss, 'lpips_loss':lpips_loss, 'gan': gan_loss,'d_loss': d_loss,
                           'weight': weight,'grad_norm': grad_norm,'d_grad_norm': d_grad_norm, 'psnr': psnr,}
                 for k, v in stats.items():
                     running_stats[k] = running_stats.get(k, 0) + v.detach().float()          
@@ -236,12 +247,18 @@ if __name__ == '__main__':
     parser.add_argument('--noise_aug_scale', type=float, default=0.8)
     parser.add_argument('--t_min',type=float)
     parser.add_argument('--t_max',type=float)
+    parser.add_argument('--use_lpips', action='store_true')
+    parser.add_argument('--use_gan', action='store_true')
+    parser.add_argument('--loss_type', type=str)
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
     cfg.noise_aug_scale = args.noise_aug_scale
     cfg.t_min = args.t_min
     cfg.t_max = args.t_max
+    cfg.use_lpips = args.use_lpips
+    cfg.use_gan = args.use_gan
+    cfg.loss_type = args.loss_type
     main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --model_type 'SiT-S/2' --flow_type 'standard';
