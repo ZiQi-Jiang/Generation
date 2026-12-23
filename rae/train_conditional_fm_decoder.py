@@ -249,6 +249,7 @@ def main(cfg):
             if accelerator.is_main_process:
                 torch.save(to_save, checkpoint_path)
             # accelerator.save_state(checkpoint_path)
+            accelerator.wait_for_everyone()
             accelerator.print(f"✅ Saved checkpoint at: {checkpoint_path}")
             
 if __name__ == '__main__':
