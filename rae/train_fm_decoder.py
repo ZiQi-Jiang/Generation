@@ -135,7 +135,11 @@ def main(cfg):
                     x0 = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2\
                 x1_rgb = x1
                 x1 = (x1 - mean) / std #ImageNet Normalized
-                t = cfg.t_min + (cfg.t_max - cfg.t_min) * torch.rand((x1.shape[0],)).to(accelerator.device) # [B_local, ], [t_min, t_max]
+                if cfg.t_scheduler == 'uniform':
+                    t = cfg.t_min + (cfg.t_max - cfg.t_min) * torch.rand((x1.shape[0],),device=accelerator.device) # [B_local, ], [t_min, t_max]
+                elif cfg.t_scheduler == 'logit-norm':
+                    t = torch.randn((x1.shape[0],), device=accelerator.device) * cfg.P_std + cfg.P_mean
+                    t = torch.sigmoid(t)
 
                 x1_token = rearrange(x1, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=16, p2=16)
                 xt = t[:,None,None] * x1_token + (1-t[:,None,None]) * x0 #[B, N D]
@@ -148,12 +152,18 @@ def main(cfg):
                 else:
                     lpips_loss = x_hat.new_zeros(())
 
-                if cfg.loss_type == 'l2':
+                # if cfg.loss_type == 'l2':
+                if cfg.loss_space == 'x':
+                    error = (x_hat.float()-x1.float())
+                elif cfg.loss_space == 'v':
+                    error = (x_hat.float()-x1.float()) / (1-t[:,None,None,None]).clamp_min(0.05)
 
-                    fm_loss = (x_hat.float()-x1.float()).square().mean()
+                if cfg.loss_type == 'l2':
+                    fm_loss = error.square().mean()
                 elif cfg.loss_type == 'l1':
-                    fm_loss = F.l1_loss(x_hat.float(), x1.float())
-                rec_loss = fm_loss + lpips_loss
+                    fm_loss = error.abs().mean()
+
+                rec_loss = fm_loss + lpips_loss * cfg.lpips_lam
                 loss = rec_loss
                 if use_gan:
                     fake_aug = disc_aug.aug( 2 * x_hat_rgb - 1)
@@ -245,20 +255,19 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--noise_aug_scale', type=float, default=0.8)
-    parser.add_argument('--t_min',type=float)
-    parser.add_argument('--t_max',type=float)
+    parser.add_argument('--t_min',type=float,default=0.0)
+    parser.add_argument('--t_max',type=float, default=1.0)
     parser.add_argument('--use_lpips', action='store_true')
     parser.add_argument('--use_gan', action='store_true')
-    parser.add_argument('--loss_type', type=str)
+    parser.add_argument('--loss_type', type=str, default='l2')
+    parser.add_argument('--loss_space', type=str, default='x')
+    parser.add_argument('--lpips_lam',type=float, default=1.0)
+    parser.add_argument('--t_scheduler', type=str, default='uniform')
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
-    cfg.noise_aug_scale = args.noise_aug_scale
-    cfg.t_min = args.t_min
-    cfg.t_max = args.t_max
-    cfg.use_lpips = args.use_lpips
-    cfg.use_gan = args.use_gan
-    cfg.loss_type = args.loss_type
+    vars(cfg).update(vars(args))
+
     main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --model_type 'SiT-S/2' --flow_type 'standard';
