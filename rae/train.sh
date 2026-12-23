@@ -68,7 +68,7 @@ run_fm E1_dir_x_ln "$direct" x logit-norm --use_lpips --P_mean 0 --P_std 1
 run_fm D1_dir_v_ln "$direct" v logit-norm --use_lpips --P_mean 0 --P_std 1
 run_fm F1_dir_v_m08_s10 "$direct" v logit-norm --use_lpips --P_mean -0.8 --P_std 1
 run_fm G1_dir_v_m00_s08 "$direct" v logit-norm --use_lpips --P_mean 0 --P_std 0.8
-run_fm H1_dir_v_m08_s08 "$direct" v logit-norm --use_lpips --P_mean 0.8 --P_std 1
+run_fm H1_dir_v_p08_s10 "$direct" v logit-norm --use_lpips --P_mean 0.8 --P_std 1
 
 if [[ "$matched" == 0 ]]; then
     echo "Unknown EXP '$selected'. Choose a tag from rae/train.sh." >&2
