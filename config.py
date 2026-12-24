@@ -63,7 +63,7 @@ class DefaultConfig:
         
         # other helper parameters (only changed here)
         self.log_step_freq = 100
-        self.save_epoch_freq = 40
+        self.save_epoch_freq = 20
         self.use_latent = False # For SiT acceleration
 
         # our project

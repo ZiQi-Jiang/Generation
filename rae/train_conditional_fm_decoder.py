@@ -15,9 +15,11 @@ from rae.disc.lpips import LPIPS
 from rae.disc.stylegan_t import DinoDiscriminator
 from rae.disc.diffaug import DiffAug
 from rae.fm_decoder import Decoder_XL_16
+from rae.jit import JiT
 import numpy as np
 from einops import rearrange
 from torchvision.transforms import Compose, Lambda, RandomHorizontalFlip, ToTensor, PILToTensor, Normalize, Resize, InterpolationMode, RandomCrop
+from PIL import Image
 
 @torch.no_grad()
 def update_ema(ema_model, model, decay=0.9999):
@@ -29,6 +31,28 @@ def update_ema(ema_model, model, decay=0.9999):
         
     for ema_param, param in zip(ema_model.parameters(), model.parameters()):
         ema_param.data.mul_(decay).add_(param.data, alpha=1 - decay)
+
+
+def center_crop_arr(pil_image, image_size):
+    """
+    Center cropping implementation from ADM.
+    https://github.com/openai/guided-diffusion/blob/8fb3ad9197f16bbc40620447b2742e13458d2831/guided_diffusion/image_datasets.py#L126
+    """
+    while min(*pil_image.size) >= 2 * image_size:
+        pil_image = pil_image.resize(
+            tuple(x // 2 for x in pil_image.size), resample=Image.BOX
+        )
+
+    scale = image_size / min(*pil_image.size)
+    pil_image = pil_image.resize(
+        tuple(round(x * scale) for x in pil_image.size), resample=Image.BICUBIC
+    )
+
+    w,h = pil_image.size
+    crop_x = (w - image_size) // 2
+    crop_y = (h - image_size) // 2
+    # return Image.fromarray(arr[crop_y: crop_y + image_size, crop_x: crop_x + image_size])
+    return pil_image.crop((crop_x, crop_y, crop_x+image_size, crop_y+image_size))
 
 def main(cfg):
     # set up config
@@ -56,11 +80,12 @@ def main(cfg):
     dataset = ImageFolder(cfg.data_path)
     assert cfg.data_backend == 'pil'
     dataset.transform = Compose([
-            Resize(384, interpolation=InterpolationMode.BICUBIC),
-            RandomCrop(cfg.image_size),
-            PILToTensor(), 
-            # transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
-        ])
+        Lambda(lambda pil_image: center_crop_arr(pil_image, cfg.image_size)),
+        RandomHorizontalFlip(),
+        # ToTensor(), 
+        PILToTensor(), # Faster than ToTensor
+        # transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5], inplace=True)
+    ])
     
     dataloader = tud.DataLoader(dataset, batch_size=cfg.local_batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
     
@@ -74,12 +99,17 @@ def main(cfg):
     dino_encoder.to(accelerator.device).eval().requires_grad_(False)
     disc_aug = DiffAug(prob=1.0, cutout=0.0)
     # RAE Decoder
-    model = Decoder_XL_16(img_size=cfg.image_size, encoder_dim=768*2)
+    assert cfg.dit_type == 'JiT-XL/16'
+    if cfg.dit_type == 'RAE_Decoder':
+        model = Decoder_XL_16(img_size=cfg.image_size, encoder_dim=768*2)
+    elif cfg.dit_type == 'JiT-XL/16':
+        model = JiT(input_size=cfg.image_size, mlp_ratio=4.0, in_channels=3, num_classes=1000, depth=28, hidden_size=1152, num_heads=16, bottleneck_dim=128, 
+                    in_context_len=32, in_context_start=8, patch_size=16) # JiT-XL/16
     ema = deepcopy(model).to(accelerator.device).eval().requires_grad_(False)
     raw_model = accelerator.unwrap_model(model)
     raw_disc = accelerator.unwrap_model(disc)
     # lr = cfg.dino_blr * cfg.global_batch_size / 256
-    lr = cfg.blr
+    lr = cfg.blr * cfg.global_batch_size / 256
     accelerator.print(f'Actual learning rate:{lr}')
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.95), weight_decay=0)
@@ -94,12 +124,13 @@ def main(cfg):
         if step < warmup_steps:
             lr_now = lr * (step + 1) / (warmup_steps )
         else:
-            lr_now = cosine_value(lr, cfg.min_lr, step-warmup_steps, total_steps-warmup_steps)
+            lr_now = lr
+        #     lr_now = cosine_value(lr, cfg.min_lr, step-warmup_steps, total_steps-warmup_steps)
         return float(lr_now)
     accelerator.print(f"Num proccess: {accelerator.num_processes}; Mixed precision: {accelerator.mixed_precision}")
     accelerator.print(f"Dataset size: {len(dataset)} images")
     num_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    accelerator.print(f"Model {cfg.dino_type} has trainable {num_params/1e6:.6f} M parameters.")
+    accelerator.print(f"Model {cfg.dit_type} has trainable {num_params/1e6:.6f} M parameters.")
     accelerator.print(f"Parameter dtypes -> model: {next(model.parameters()).dtype}")
 
     update_ema(ema, accelerator.unwrap_model(model), decay=0)  # Initialize EMA with the same weights as the model
@@ -134,21 +165,25 @@ def main(cfg):
                     z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
                     z_cond = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2\
                 x1_rgb = x1
-                x1 = (x1 - mean) / std #ImageNet Normalized
+                # x1 = (x1 - mean) / std #ImageNet Normalized
+                x1 = 2 * x1_rgb - 1
                 if cfg.t_scheduler == 'uniform':
                     t = cfg.t_min + (cfg.t_max - cfg.t_min) * torch.rand((x1.shape[0],),device=accelerator.device) # [B_local, ], [t_min, t_max]
                 elif cfg.t_scheduler == 'logit-norm':
                     t = torch.randn((x1.shape[0],), device=accelerator.device) * cfg.P_std + cfg.P_mean
                     t = torch.sigmoid(t)
 
-                x1_token = rearrange(x1, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=16, p2=16)
+                # x1_token = rearrange(x1, 'b c (h p1) (w p2) -> b (h w) (p1 p2 c)', p1=16, p2=16)
+                z_rgb = rearrange(z_cond, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', p1=16, p2=16, h=16)#[B, 256, 768] -> [B, 3, 256, 256]
                 # xt = t[:,None,None] * x1_token + (1-t[:,None,None]) * x0 #[B, N D]
-                xt = t[:,None,None] * x1_token + (1-t[:,None,None]) * torch.randn_like(x1_token)
+                xt = t[:,None,None,None] * x1 + (1-t[:,None,None,None]) * torch.randn_like(x1_rgb)
                 # x_hat = model(z).float() * std + mean # 
-                x_hat = model(torch.cat([xt,z_cond],dim=-1), t).float()
-                x_hat_rgb = x_hat * std + mean
+                # x_hat = model(torch.cat([xt,z_cond],dim=-1), t).float()
+                y = torch.full_like(t, 1000, dtype=torch.long)
+                x_hat = model(xt+z_rgb,t, y).float() #[]
+                x_hat_rgb = (x_hat + 1) / 2 #[0,1]
                 if cfg.use_lpips:
-                    lpips_loss = lpips(2*x1_rgb-1, 2*x_hat_rgb-1).mean()
+                    lpips_loss = lpips(x_hat, x1).mean()
                 else:
                     lpips_loss = x_hat.new_zeros(())
 
@@ -206,7 +241,7 @@ def main(cfg):
             train_steps +=1
             log_steps +=1
             with torch.no_grad():
-                mse = F.mse_loss((x_hat * std + mean).clamp(0, 1), x1 * std + mean)
+                mse = F.mse_loss((x_hat_rgb).clamp(0, 1), x1_rgb)
                 psnr = -10 * torch.log10(mse.clamp_min(1e-10))
                 stats = { 'loss': loss, cfg.loss_type: fm_loss, 'lpips_loss':lpips_loss, 'gan': gan_loss,'d_loss': d_loss,
                           'weight': weight,'grad_norm': grad_norm,'d_grad_norm': d_grad_norm, 'psnr': psnr,}

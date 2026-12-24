@@ -22,7 +22,7 @@ run_fm() {
         return 0
     fi
     matched=1
-    local out="rae/fm_decoder_search_params/${tag}_${timestamp}"
+    local out="rae/add_cond/${tag}_${timestamp}"
     if [[ -e "exp/$out" ]]; then
         echo "Run already exists: exp/$out" >&2
         exit 3
@@ -36,12 +36,13 @@ run_fm() {
         --data_backend pil \
         --data_path ./data/imagenet/images/train \
         --image_size 256 \
-        --epochs 16 \
-        --global_batch_size 512 \
-        --warmup_epochs 1 \
-        --blr 2e-4 \
+        --epochs 20 \
+        --global_batch_size 1024 \
+        --dit_type JiT-XL/16 \
+        --warmup_epochs 5 \
+        --blr 5e-5 \
         --min_lr 2e-5 \
-        --ema_decay 0.9978 \
+        --ema_decay 0.9996 \
         --seed 0 \
         --noise_aug_scale 0.8 \
         --loss_type l2 \
