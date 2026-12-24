@@ -90,7 +90,10 @@ def main(cfg):
     dataloader = tud.DataLoader(dataset, batch_size=cfg.local_batch_size, shuffle=True, num_workers=8, pin_memory=True, drop_last=True)
     
     dino_encoder = DINOV2_MODELS['DINOv2-B/14-REG4'](img_size=518, in_channels=3, num_classes=1000)
-    lpips = LPIPS().to(accelerator.device).eval().requires_grad_(False)
+    if cfg.use_lpips:
+        # Keep JiT initialization and data shuffling paired across LPIPS weights.
+        with torch.random.fork_rng(devices=[]):
+            lpips = LPIPS().to(accelerator.device).eval().requires_grad_(False)
     disc = DinoDiscriminator().to(accelerator.device) # DINO-S/8
     del dino_encoder.head
     weights = torch.load('./data/official_ckpts/dinov2_vitb14_reg4_pretrain.pth', map_location='cpu', weights_only=True)
@@ -298,6 +301,7 @@ if __name__ == '__main__':
     parser.add_argument('--loss_type', type=str, default='l2')
     parser.add_argument('--loss_space', type=str, default='x')
     parser.add_argument('--lpips_lam',type=float, default=1.0)
+    parser.add_argument('--save_epoch_freq', type=int, default=argparse.SUPPRESS)
     parser.add_argument('--t_scheduler', type=str, default='uniform')
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
