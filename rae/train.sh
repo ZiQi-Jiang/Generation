@@ -3,7 +3,7 @@
 #   bash rae/add_condition_fm_decoder/train.sh --list
 #   EXP=m08_s08_lp01 RUN_ID=trial01 bash rae/add_condition_fm_decoder/train.sh
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mode=${1:-run}
 if (( $# > 1 )) || [[ $mode != run && $mode != --list && $mode != --dry-run ]]; then
     echo 'Usage: [EXP=tag] [RUN_ID=id] [PORT=29500] bash rae/add_condition_fm_decoder/train.sh [--list|--dry-run]' >&2
