@@ -16,6 +16,7 @@ from rae.disc.stylegan_t import DinoDiscriminator
 from rae.disc.diffaug import DiffAug
 from rae.decoder import Decoder_XL_16
 import numpy as np
+from einops import rearrange
 from torchvision.transforms import Compose, Lambda, RandomHorizontalFlip, ToTensor, PILToTensor, Normalize, Resize, InterpolationMode, RandomCrop
 
 @torch.no_grad()
@@ -106,6 +107,9 @@ def main(cfg):
     ema.eval()
     mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
     std  = torch.tensor([0.229, 0.224, 0.225], device=accelerator.device).reshape(1,3,1,1)
+    stats = torch.load('./data/official_ckpts/rae_dinov2_b_stat.pt', map_location='cpu', weights_only=True)
+    latent_std = (stats['var'].to(accelerator.device) + 1e-5 ).sqrt()
+    latent_std = rearrange(latent_std, ' d h w -> (h w) d')
     start_epoch, train_steps, log_steps, running_stats, train_start_time = 1, 0, 0, {}, time()
     gan_loss = weight = d_loss = d_grad_norm = mean.new_zeros(())
     for epoch in range(start_epoch, cfg.epochs+1):
@@ -127,7 +131,12 @@ def main(cfg):
                     dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
                     z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
                     # z = dino_encoder.norm(z)#[B,N,D]
-                    z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                    if cfg.z_norm == 'layernorm':
+                        z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                    elif cfg.z_norm == 'rmsnorm':
+                        z_clean =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
+                    
+                    z_clean = z_clean / latent_std
                     z = z_clean + cfg.noise_aug_scale * torch.rand(len(z_clean),1,1,device=accelerator.device) * torch.randn_like(z_clean) #Trick 2
 
                 x_hat = model(z).float() * std + mean # 
@@ -225,10 +234,12 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--noise_aug_scale', type=float, default=0.8)
+    parser.add_argument('--z_norm', type=str, default='layernorm')
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
     cfg.noise_aug_scale = args.noise_aug_scale
+    cfg.z_norm = args.z_norm
     main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --model_type 'SiT-S/2' --flow_type 'standard';

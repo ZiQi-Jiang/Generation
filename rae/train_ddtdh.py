@@ -50,13 +50,11 @@ def center_crop_arr(pil_image, image_size):
     # return Image.fromarray(arr[crop_y: crop_y + image_size, crop_x: crop_x + image_size])
     return pil_image.crop((crop_x, crop_y, crop_x+image_size, crop_y+image_size))
 
-def main():
+def main(cfg):
     # set up config
     dataloader_config = DataLoaderConfiguration(non_blocking=True)
     accelerator = Accelerator(mixed_precision="bf16", dataloader_config=dataloader_config)
     
-    cfg = DefaultConfig()
-    cfg.parse_args() 
     timestamp_list = [cfg.timestamp]
     broadcast_object_list(timestamp_list, from_process=0)
     cfg.timestamp = timestamp_list[0]
@@ -174,7 +172,10 @@ def main():
             with torch.no_grad():
                 dino_input = F.interpolate(x1, size=(224,224), mode='bicubic',align_corners=False)
                 z = dino_encoder.forward_feature((dino_input-mean)/std)[:, 5:]
-                z = F.layer_norm(z, (768, ), eps=1e-6)
+                if cfg.z_norm == 'layernorm':
+                    z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                elif cfg.z_norm == 'rmsnorm':
+                    z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
                 z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16)
                 z = z / latent_std
                 
@@ -255,7 +256,13 @@ def main():
             #         metrics = torch_fidelity.calculate_metrics(input1=os.path.join(sample_dir, 'images'), input2=None, fid_statistics_file=(f'./data/jit_in{cfg.image_size}_stats.npz'), cuda=True, isc=True, kid=False, prc=False, verbose=False)
             #         accelerator.print(f'Epoch {epoch}, FID: {metrics['frechet_inception_distance']:.4f},I S: {metrics['inception_score_mean']:.4f}')
 if __name__ == '__main__':
-    main()
-
+    import argparse
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument('--z_norm', type=str, default='layernorm')
+    args, remaining_args = parser.parse_known_args()
+    cfg = DefaultConfig()
+    cfg.parse_args(remaining_args) 
+    cfg.z_norm = args.z_norm
+    main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --dit_type 'SiT-S/2' --flow_type 'standard';

@@ -91,7 +91,7 @@ def sample(model, decoder, accelerator, sample_dir, sample_args,train_cfg):
                 z = z + (t_next - t_cur) * v
             # samples = eluer_step(accelerator.unwrap_model(model), x, y, t[-2], t[-1],sample_args)
 
-        z = z * sample_args.latent_std
+        # z = z * sample_args.latent_std # We aleady divide latent_std in Decoder Training.
         z = rearrange(z, 'b c h w -> b (h w) c') #[B, 256, 768]
         samples = decoder(z).float() * sample_args.std + sample_args.mean
         samples = samples.clamp(0, 1).cpu()
@@ -181,7 +181,8 @@ def main(sample_args):
     model = accelerator.prepare(model)
 
     decoder = Decoder_XL_16(img_size=256)
-    ckpt = torch.load('./data/official_ckpts/official_decoder_xl16.pth', map_location='cpu', weights_only=True)
+    ckpt = torch.load(sample_args.decoder_ckpt, map_location='cpu', weights_only=True)
+    # ckpt = torch.load('./data/official_ckpts/official_decoder_xl16.pth', map_location='cpu', weights_only=True)
     decoder.load_state_dict(ckpt['ema'], strict=True)
     decoder = decoder.to(accelerator.device).eval()
     sample_args.mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
@@ -229,6 +230,7 @@ if __name__ == "__main__":
     # parser.add_argument('--last_step',type=float, default=0.04, help='last sample stepsize, only used in SDE EM sampler.')
     parser.add_argument('--num_samples',type=int, default=50_000, help='generate for metrics; None to use the default 8 samples.')
     parser.add_argument('--batch_size',type=int, default=256)
+    parser.add_argument('--decoder_ckpt',type=str)
 
     sample_args = parser.parse_args()
     main(sample_args)
