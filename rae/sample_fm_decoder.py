@@ -81,9 +81,10 @@ def sample(model, decoder, accelerator, sample_dir, sample_args,train_cfg):
             
             t = torch.linspace(0, 1.0, sample_args.sample_steps+1, device=accelerator.device)
             if sample_args.t_shift == 'logit-norm':
-                t = torch.logit(t) * train_cfg.P_std + train_cfg.P_mean
+                t = torch.logit(t)  + sample_args.P_mean
                 t = torch.sigmoid(t)
             t[-1] = sample_args.t_max
+            assert torch.all(t[1:] > t[:-1])
             # t = repeat(t, 'n -> n b 1 1 1', b = sample_args.batch_size)
             x = z # init
 
@@ -232,6 +233,8 @@ if __name__ == "__main__":
     # parser.add_argument('--last_step',type=float, default=0.04, help='last sample stepsize, only used in SDE EM sampler.')
     parser.add_argument('--num_samples',type=int, default=50_000, help='generate for metrics; None to use the default 8 samples.')
     parser.add_argument('--batch_size',type=int, default=256)
+    parser.add_argument('--P_mean',type=float)
+    parser.add_argument('--t_shift', type=float)
 
     sample_args = parser.parse_args()
     main(sample_args)
