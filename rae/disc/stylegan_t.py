@@ -55,12 +55,12 @@ class DinoDiscriminator(nn.Module):
         x = torch.cat([cls, x], dim=1) + self.backbone.pos_embed
 
         features = []
-        features.append(x[:,1:]) # after tokenize
+        # features.append(x[:,1:]) # after tokenize
         for i,block in enumerate(self.backbone.blocks):
             x = block(x)
             if i in (2, 5, 8, 11):
                 features.append(x[:, 1:])
-        
+        features.insert(0, x[:, 1:])
         logits = []
         for i in range(len(features)):
             logits.append(self.heads[i](features[i])) #(B,N)

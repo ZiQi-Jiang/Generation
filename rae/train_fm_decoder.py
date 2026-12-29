@@ -17,7 +17,7 @@ from rae.disc.diffaug import DiffAug
 from rae.fm_decoder import Decoder_XL_16
 from rae.jit import JiT
 import numpy as np
-from einops import rearrange
+from einops import rearrange, repeat
 from torchvision.transforms import Compose, Lambda, RandomHorizontalFlip, ToTensor, PILToTensor, Normalize, Resize, InterpolationMode, RandomCrop
 from PIL import Image
 
@@ -141,9 +141,17 @@ def main(cfg):
     ema.eval()
     mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
     std  = torch.tensor([0.229, 0.224, 0.225], device=accelerator.device).reshape(1,3,1,1)
-    stats = torch.load('./data/official_ckpts/rae_dinov2_b_stat.pt', map_location='cpu', weights_only=True)
-    latent_std = (stats['var'].to(accelerator.device) + 1e-5 ).sqrt()
-    latent_std = rearrange(latent_std, 'd h w -> (h w) d')
+    if cfg.z_norm == '3_channels':
+        dino_mean = repeat(torch.tensor([-0.158475, -0.240400, -0.408637], device=accelerator.device), 'c -> 1 1 (pp c)', pp=256)
+        dino_std = repeat(torch.tensor([ 5.040447,  4.748577,  5.359335], device=accelerator.device), 'c -> 1 1 (pp c)',pp=256)
+    elif cfg.z_norm == '768_channels':
+        stats = torch.load('./data/official_ckpts/dinov2b_768_channels_stat.pt', map_location='cpu', weights_only=True)
+        dino_mean = stats['mean'].to(accelerator.device) #[1,1,768]
+        dino_std = stats['std'].to(accelerator.device)
+    else:
+        stats = torch.load('./data/official_ckpts/rae_dinov2_b_stat.pt', map_location='cpu', weights_only=True)
+        latent_std = (stats['var'].to(accelerator.device) + 1e-5 ).sqrt()
+        latent_std = rearrange(latent_std, ' d h w -> (h w) d')
     start_epoch, train_steps, log_steps, running_stats, train_start_time = 1, 0, 0, {}, time()
     gan_loss = weight = d_loss = d_grad_norm = mean.new_zeros(())
     for epoch in range(start_epoch, cfg.epochs+1):
@@ -164,17 +172,21 @@ def main(cfg):
                 
             x1 = x.to(accelerator.device, non_blocking=True).to(torch.float32).div_(255) #[0, ]
             with accelerator.autocast():
-                with torch.no_grad():
+                with torch.no_grad(),torch.autocast('cuda', enabled=False):
                     dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
                     z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
                     # z = dino_encoder.norm(z)#[B,N,D]
                     if cfg.z_norm == 'layernorm':
-                        z_clean = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                        z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                        z = z / latent_std
                     elif cfg.z_norm == 'rmsnorm':
-                        z_clean =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
-                    z_clean = z_clean / latent_std
-                    z_clean = rearrange(z_clean, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', p1=16, p2=16, h=16)#[B, 256, 768] -> [B, 3, 256, 256]
-                    z_cond = z_clean + cfg.noise_aug_scale  * torch.randn_like(z_clean) #Trick 2\
+                        z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
+                        z = z / latent_std
+                    elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
+                        z = (z - dino_mean) / dino_std
+                    z = rearrange(z, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', h=16, p1=16, p2=16)
+                    z_disc = z
+                    z = z + cfg.noise_aug_scale  * torch.randn_like(z) #Trick 2\
                 x1_rgb = x1
                 # x1 = (x1 - mean) / std #ImageNet Normalized
                 x1 = 2 * x1_rgb - 1
@@ -189,9 +201,9 @@ def main(cfg):
 
                 if cfg.fm_type == 'cfm':
                     xt = t[:,None,None,None] * x1 + (1-t[:,None,None,None]) * torch.randn_like(x1_rgb) #[B, 3, 256, 256]
-                    x_hat = model(xt+z_cond,t, y).float() #[]
+                    x_hat = model(xt+z,t, y).float() #[]
                 elif cfg.fm_type == 'fm':
-                    xt = t[:,None,None,None] * x1 + (1-t[:,None,None,None]) * z_cond #[B,3, 256, 256]
+                    xt = t[:,None,None,None] * x1 + (1-t[:,None,None,None]) * z #[B,3, 256, 256]
                     x_hat = model(xt,t, y).float() #[-1,1]
 
                 x_hat_rgb = (x_hat + 1) / 2 #[0,1]

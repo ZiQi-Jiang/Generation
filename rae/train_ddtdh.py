@@ -7,7 +7,7 @@ from torchvision.transforms import Compose, Lambda, RandomHorizontalFlip, ToTens
 from torchvision.datasets import ImageFolder
 import torch.utils.data as tud
 from time import time
-from einops import rearrange
+from einops import rearrange, repeat
 from accelerate import Accelerator, DataLoaderConfiguration
 from accelerate.utils import set_seed, broadcast_object_list
 # from models.ddt import DDT_models
@@ -106,11 +106,19 @@ def main(cfg):
     ema = deepcopy(model).to(accelerator.device)
     for param in ema.parameters():
         param.requires_grad_(False)
-    
     mean = torch.tensor([0.485, 0.456, 0.406], device=accelerator.device).reshape(1,3,1,1)
     std  = torch.tensor([0.229, 0.224, 0.225], device=accelerator.device).reshape(1,3,1,1)
-    stats = torch.load('./data/official_ckpts/rae_dinov2_b_stat.pt', map_location='cpu', weights_only=True)
-    latent_std = (stats['var'].to(accelerator.device) + 1e-5 ).sqrt()
+    if cfg.z_norm == '3_channels':
+        dino_mean = repeat(torch.tensor([-0.158475, -0.240400, -0.408637], device=accelerator.device), 'c -> 1 1 (pp c)', pp=256)
+        dino_std = repeat(torch.tensor([ 5.040447,  4.748577,  5.359335], device=accelerator.device), 'c -> 1 1 (pp c)',pp=256)
+    elif cfg.z_norm == '768_channels':
+        stats = torch.load('./data/official_ckpts/dinov2b_768_channels_stat.pt', map_location='cpu', weights_only=True)
+        dino_mean = stats['mean'].to(accelerator.device) #[1,1,768]
+        dino_std = stats['std'].to(accelerator.device)
+    else:
+        stats = torch.load('./data/official_ckpts/rae_dinov2_b_stat.pt', map_location='cpu', weights_only=True)
+        latent_std = (stats['var'].to(accelerator.device) + 1e-5 ).sqrt()
+        latent_std = rearrange(latent_std, ' d h w -> (h w) d')
 
     # accelerator.register_for_checkpointing(ema) # By default, Accelerator doesn't save EMA, so register it. 
     # optimizer
@@ -174,10 +182,14 @@ def main(cfg):
                 z = dino_encoder.forward_feature((dino_input-mean)/std)[:, 5:]
                 if cfg.z_norm == 'layernorm':
                     z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                    z = z / latent_std
                 elif cfg.z_norm == 'rmsnorm':
                     z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
+                    z = z / latent_std
+                elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
+                    z = (z - dino_mean) / dino_std
+                
                 z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16)
-                z = z / latent_std
                 
             # dropout labels, here we use constant dropout ratio as 0.1
             drop_ids = torch.rand(y.shape[0], device=y.device) < cfg.drop_class
