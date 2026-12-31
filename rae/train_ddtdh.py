@@ -189,7 +189,8 @@ def main(cfg):
                 elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
                     z = (z - dino_mean) / dino_std
                 
-                z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16)
+                z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16) #[B, 3, 256, 256]
+                z = z + torch.randn_like(z) * cfg.noise_aug_scale
                 
             # dropout labels, here we use constant dropout ratio as 0.1
             drop_ids = torch.rand(y.shape[0], device=y.device) < cfg.drop_class
@@ -203,7 +204,7 @@ def main(cfg):
                 t= rearrange(t, 'b -> b 1 1 1')
 
                 # flow matching:predict x0, regress v.
-                noise = torch.randn_like(z) * cfg.noise_scale
+                noise = torch.randn_like(z) # * cfg.noise_scale
                 zt = noise * (1 - t) + z * t
                 # v_target = (x1 - xt) / (1-t).clamp_min(0.05)
                 v_target = z - noise
@@ -271,10 +272,12 @@ if __name__ == '__main__':
     import argparse
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--z_norm', type=str, default='layernorm')
+    parser.add_argument('--noise_aug_scale', type=float, default=0.0)
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
     cfg.z_norm = args.z_norm
+    cfg.noise_aug_scale = args.noise_aug_scale
     main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --dit_type 'SiT-S/2' --flow_type 'standard';
