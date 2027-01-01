@@ -8,11 +8,12 @@ launch=(accelerate launch --multi_gpu --num_machines 1 --num_processes 8 --mixed
 if [[ ${DRY_RUN:-0} == 1 ]]; then launch=(echo "${launch[@]}"); fi
 
 run_group() {
+    local group=$1 sigma=$2
     local midpoint_type=z
+
     if [[ "$group" == A ]]; then
         midpoint_type=x
     fi
-    local group=$1 sigma=$2
     local dir="rae/midpoint_bg/$run/${group}_sigma${sigma}"
     local common=(
         --data_backend pil --data_path "$data_path" --image_size 256
