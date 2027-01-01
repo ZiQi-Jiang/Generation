@@ -8,11 +8,15 @@ launch=(accelerate launch --multi_gpu --num_machines 1 --num_processes 8 --mixed
 if [[ ${DRY_RUN:-0} == 1 ]]; then launch=(echo "${launch[@]}"); fi
 
 run_group() {
+    local midpoint_type=z
+    if [[ "$group" == A ]]; then
+        midpoint_type=x
+    fi
     local group=$1 sigma=$2
     local dir="rae/midpoint_bg/$run/${group}_sigma${sigma}"
     local common=(
         --data_backend pil --data_path "$data_path" --image_size 256
-        --z_norm layernorm --noise_aug_scale "$sigma"
+        --z_norm layernorm --noise_aug_scale "$sigma" --midpoint_type "$midpoint_type"
         --epochs 20 --global_batch_size 1024 --blr 5e-5 --P_std 1.0
     )
 
@@ -29,10 +33,8 @@ run_group() {
         --loss_type l2 --loss_space v --lpips_lam 0 --drop_class 1.0 --seed 42
 }
 
-run_group B 0
+run_group A 0
 # run_group C 0.025
-run_group C 0.05
-run_group D 0.1
-run_group E 0.3
-run_group F 0.5
-run_group G 0.8
+run_group H 1.0
+run_group I 1.5
+run_group J 2.0

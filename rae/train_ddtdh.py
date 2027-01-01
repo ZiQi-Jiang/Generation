@@ -178,19 +178,25 @@ def main(cfg):
             x1 = x1.to(accelerator.device, non_blocking=True).to(torch.float32).div_(255)
             # x1 = 2.0 * x1 - 1.0  
             with torch.no_grad():
-                dino_input = F.interpolate(x1, size=(224,224), mode='bicubic',align_corners=False)
-                z = dino_encoder.forward_feature((dino_input-mean)/std)[:, 5:]
-                if cfg.z_norm == 'layernorm':
-                    z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
-                    z = z / latent_std
-                elif cfg.z_norm == 'rmsnorm':
-                    z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
-                    z = z / latent_std
-                elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
-                    z = (z - dino_mean) / dino_std
-                
-                z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16) #[B, 3, 256, 256]
-                z = z + torch.randn_like(z) * cfg.noise_aug_scale
+                if cfg.midpoint_type == 'x': # JiT-Style 
+                    z = 2.0*x1 - 1.0 
+                    z = z/2 + torch.randn_like(z) * 0.5
+                    z = rearrange(z, 'b c (h p1) (w p2) -> b (p1 p2 c) h w', p1=16, p2=16)
+                    
+                elif cfg.midpoint_type == 'z':  # RAE-Style
+                    dino_input = F.interpolate(x1, size=(224,224), mode='bicubic',align_corners=False)
+                    z = dino_encoder.forward_feature((dino_input-mean)/std)[:, 5:]
+                    if cfg.z_norm == 'layernorm':
+                        z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                        z = z / latent_std
+                    elif cfg.z_norm == 'rmsnorm':
+                        z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
+                        z = z / latent_std
+                    elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
+                        z = (z - dino_mean) / dino_std
+                    
+                    z = rearrange(z, 'b (h w) c -> b c h w', h=16, w=16) #[B, 768, 16, 16]
+                    z = z + torch.randn_like(z) * cfg.noise_aug_scale
                 
             # dropout labels, here we use constant dropout ratio as 0.1
             drop_ids = torch.rand(y.shape[0], device=y.device) < cfg.drop_class
@@ -273,11 +279,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument('--z_norm', type=str, default='layernorm')
     parser.add_argument('--noise_aug_scale', type=float, default=0.0)
+    parser.add_argument('--midpoint_type', type=str, default='z')
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
     cfg.z_norm = args.z_norm
     cfg.noise_aug_scale = args.noise_aug_scale
+    cfg.midpoint_type = args.midpoint_type
     main(cfg)
 
 #  accelerate launch --num_processes=3 train.py --batch_size 64  --epochs 500 --num_classes 10 --seed 0 --dit_type 'SiT-S/2' --flow_type 'standard';

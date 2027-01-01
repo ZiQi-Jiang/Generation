@@ -172,21 +172,25 @@ def main(cfg):
                 
             x1 = x.to(accelerator.device, non_blocking=True).to(torch.float32).div_(255) #[0, ]
             with accelerator.autocast():
-                with torch.no_grad(),torch.autocast('cuda', enabled=False):
-                    dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
-                    z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
-                    # z = dino_encoder.norm(z)#[B,N,D]
-                    if cfg.z_norm == 'layernorm':
-                        z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
-                        z = z / latent_std
-                    elif cfg.z_norm == 'rmsnorm':
-                        z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
-                        z = z / latent_std
-                    elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
-                        z = (z - dino_mean) / dino_std
-                    z = rearrange(z, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', h=16, p1=16, p2=16)
-                    z_disc = z
-                    z = z + cfg.noise_aug_scale  * torch.randn_like(z) #Trick 2\
+                if cfg.midpoint_type == 'x': # JiT-Style 
+                    z = 2.0*x1 - 1.0 
+                    z = z/2 + torch.randn_like(z) * 0.5
+                elif cfg.midpoint_type == 'z':  # RAE-Style
+                    with torch.no_grad(),torch.autocast('cuda', enabled=False):
+                        dino_input = F.interpolate(x1, size=(224, 224), mode='bicubic', align_corners=False)
+                        z = dino_encoder.forward_feature((dino_input-mean)/std)[:,5:]
+                        # z = dino_encoder.norm(z)#[B,N,D]
+                        if cfg.z_norm == 'layernorm':
+                            z = F.layer_norm(z, (z.shape[-1],), eps=1e-6) # no affine in RAE, Trick 1
+                            z = z / latent_std
+                        elif cfg.z_norm == 'rmsnorm':
+                            z =  F.rms_norm(z, (z.shape[-1],), eps=1e-6)
+                            z = z / latent_std
+                        elif cfg.z_norm == '3_channels' or cfg.z_norm == '768_channels':
+                            z = (z - dino_mean) / dino_std
+                        z = rearrange(z, 'b (h w) (p1 p2 c) -> b c (h p1) (w p2)', h=16, p1=16, p2=16)
+                        z_disc = z
+                        z = z + cfg.noise_aug_scale  * torch.randn_like(z) #Trick 2\
                 x1_rgb = x1
                 # x1 = (x1 - mean) / std #ImageNet Normalized
                 x1 = 2 * x1_rgb - 1
@@ -327,6 +331,7 @@ if __name__ == '__main__':
     parser.add_argument('--t_scheduler', type=str, default='uniform')
     parser.add_argument('--z_norm', type=str)
     parser.add_argument('--fm_type', type=str)
+    parser.add_argument('--midpoint_type', type=str, default='z')
     args, remaining_args = parser.parse_known_args()
     cfg = DefaultConfig()
     cfg.parse_args(remaining_args) 
